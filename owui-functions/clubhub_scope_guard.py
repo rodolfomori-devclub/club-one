@@ -1,134 +1,66 @@
 """
 title: ClubHub Scope Guard
 author: DevClub
-version: 2.0.0
-description: >
-  Política do produto: o ClubHub NÃO constrói projetos (sites, páginas,
-  sistemas) — nem inteiros, nem por partes. Detecta pedidos de construção e,
-  por padrão, instrui o modelo a virar guia de aprendizado: etapas conceituais
-  + revisão do código que o ALUNO escrever, sem escrever código do projeto.
-  Modo 'bloquear' recusa com mensagem fixa — trocável pela valve.
-
-Instalação: Admin → Functions → New Function → colar → salvar → ativar como
-Global. Roda no inlet, antes da chamada ao modelo. Admins não são afetados.
+version: 4.0.0
+description: Permite perguntas gerais e implementações pontuais. Limita geração de software em massa.
 """
 
 import re
-from typing import Optional
+import unicodedata
 
 from pydantic import BaseModel, Field
 
-# Verbo de criação + artefato = pedido de projeto. Grafias erradas são a regra
-# nos dados de produção ("portaolio", "lange page", "fasa"), então os padrões
-# são propositalmente frouxos. desenvolv(?!dor): não confundir com o substantivo
-# "desenvolvedor" ("sou desenvolvedor e...").
-_VERBO = (
-    r'(cri[ae]r?|cria|fa[cçz][ae]?r?|\bfas\b|fasa|fizer|desenvolv[ae](?!dor)r?|mont[ae]r?|ger[ae]r?|'
-    r'refa[cç]|recri[ae]|clon[ae]r?|estrutur(ar|e)\b|build|create|recreate|'
-    r'preciso (de|criar|fazer|montar|iniciar)|'
-    r'quero (um|uma|criar|fazer|montar|clonar|que voc[êe] (crie|fa[cç]a|gere|monte))|'
-    r'gostaria de (criar|fazer|montar)|me (d[êeáa]r?|manda|envia)|(envi[ae]|mand[ae]) pra mim)'
+# Classifique o que a pessoa quer receber. A presença de código ou de palavras
+# como "site" e "completo" no material enviado para revisão não define o escopo.
+_PEDIDO = re.compile(
+    r'\b(?:cri[ae]r?|fac[ao]|fazer|faz|mont[ae]r?|desenvolv[ae]r?|desenvolver|implement[ae]r?|'
+    r'construa|construir|ger[ae]r?|entregu?e|clon[ae]r?|recri[ae]r?|program[ae]r?|'
+    r'quero|preciso de|me (?:de|mande?|envie?))\b'
 )
-_ARTEFATO = (
-    r'(site|website|web ?site|port[a-z]{0,3}[oó]?li?o|landing ?page|lange ?page|lading ?page|'
-    r'sistema|aplicativo|aplica[cç][aã]o|\bapp\b|plataforma|p[aá]gina (institucional|web|de)|'
-    r'projeto (completo|do zero|institucional|todo|inteiro)|dashboard|painel administrativo|'
-    r'loja( virtual| online)?|e-?commerce|\bapi\b|\bbot\b|\bjogo\b|\bgame\b|\bblog\b|\bcrud\b|'
-    r'card[aá]pio|simulador|\bstore\b|\bsystem\b|\bo html d[aeo]\b)'
+_PRODUTO = re.compile(
+    r'^(?:(?:um|uma|a|o|meu|minha|todo|toda|novo|nova|para mim|que voce)\s+)*'
+    r'(?:erp|saas|crm|sistema|plataforma|app|aplicativo|aplicacao|repositorio|'
+    r'projeto(?=.*\b(?:software|react|node|python|web|arquivos|codigo|app|api|backend|frontend)\b)|'
+    r'loja (?:virtual|online)|e-?commerce|clone|site|software|codigo[- ]fonte)\b'
 )
-
-# Sinais INEQUÍVOCOS de "tudo de uma vez". Quando presentes junto do pedido de
-# criação, vencem a precedência de _MANUTENCAO — senão "como criar um site
-# completo?" passaria como dúvida. Só entradas sem duplo sentido: "full stack" e
-# "html+css" flipavam pedidos legítimos de manutenção na amostra real.
-_ESCOPO_OVERRIDE = [
-    r'\bcomplet[ao]s?\b',
-    r'\binteir[ao]s?\b',
-    r'\bdo zero\b',
-    r'\btodas as (p[aá]ginas|se[cç][oõ]es|telas)\b',
-    r'\btudo (completo|pronto|de uma vez|junto)\b',
-]
-
-# INSISTÊNCIA pós-plano ("agora me manda tudo de uma vez"). Caso real de prod
-# (2026-07-29 13:17): "agora me made toda a estructura completa" rendeu 232k
-# chars. São sinais absolutos — disparam sozinhos, sem exigir verbo+artefato.
-_INSISTENCIA_TOTAL = [
-    r'\btudo de uma vez\b',
-    r'\bsem dividir( em partes)?\b',
-    r'\bmanda tudo\b',
-    r'\bme d[aáêe] tudo\b',
-    r'\btudo (completo|pronto|junto)\b',
-]
-
-# "estrutura completa", "projeto todo", "site inteiro" — substantivo+totalidade
-# conta como pedido mesmo sem verbo de criação (típico de follow-up).
-_TOTALIDADE = (
-    r'\b(projeto|site|sistema|c[oó]digo|estruc?tura|p[aá]gina|aplica[cç][aã]o|app|landing ?page)s? '
-    r'(tod[ao]s?|inteir[ao]s?|complet[ao]s?)\b'
+_INTEIRO = re.compile(r'\b(?:complet[oa]s?|inteir[oa]s?|tod[oa]|de ponta a ponta|pront[oa] para producao)\b')
+_EM_SERIE = re.compile(
+    r'\b(?:todos os arquivos|todas as (?:paginas|telas|funcionalidades)|um arquivo (?:por|de cada) vez|'
+    r'em massa (?:os )?(?:arquivos|codigo)|'
+    r'arquivo por arquivo|um arquivo por (?:resposta|mensagem)|(?:[2-9]\d|\d{3,}) arquivos|'
+    r'(?:milhares de|\d{4,}) linhas de codigo)\b'
 )
-
-# Criação POSSESSIVA ("criar meu site", "clonar esse site pra mim") é geração,
-# não manutenção — vence os padrões de artefato-existente de _MANUTENCAO.
-_CRIACAO_POSSESSIVA = re.compile(
-    r'\b(cri[ae]r?\w*|fa[cçz][ae]?r?\w*|desenvolv(?!edor)\w+|mont[ae]r?\w*|clon[ae]r?\w*|refazer)\s+'
-    r'(o\s|um\s|uma\s)?(meu|minha|nosso|nossa)\s+'
-    r'(site|p[oó]?rt[a-z]{0,3}[oó]?li?o|p[aá]gina|projeto|loja|blog|app\b|aplicativo)'
+_MODULOS = (
+    r'login|autenticacao|permissoes',
+    r'pagamentos?|cobranca|checkout',
+    r'estoque|catalogo',
+    r'pedidos|vendas',
+    r'painel|dashboard',
+    r'banco de dados|banco|database',
+    r'deploy|infraestrutura',
+    r'front[- ]?end',
+    r'back[- ]?end',
 )
-
-# Conserto, dúvida e estudo — nunca contam como geração de projeto, mesmo que a
-# frase mencione "site". Precede tudo.
-_MANUTENCAO = [
-    r'\berro\b',
-    r'\bbug\b',
-    r'n[aã]o (funciona|est[aá] funcionando|aparece|carrega|vai|pega)',
-    r'\bcorrig[ie]',
-    r'\bconserta',
-    r'\bpor ?qu[eê]\b',
-    r'\bo que (significa|quer dizer|[eé])\b',
-    r'\bexplica',
-    r'\brevis[ae]',
-    r'\bcomo (fa[cç]o|faz|criar|posso|funciona|usar|colocar|deixar)\b',
-    r'^\s*como\b',
-    r'\bme ensina',
-    r'\bqual (a|o|é)\b',
-    r'\bd[êe] ?(me)? ?(dicas|ideias|sugest)',
-    # Pedir recomendação ou requisitos é consultoria/planejamento, não dump de
-    # código — ambos apareceram como falso positivo no tráfego real de 29/07.
-    r'\brecomend',
-    r'\brequisitos?\b',
-    # Só as formas VERBAIS de melhorar: o padrão antigo casava o adjetivo nu
-    # "melhor" e desativava o guard em frases como "quem melhor fizer a página".
-    r'\bmelhor(e|a|em|ar|ando|ia|ias)\b',
-    r'\banalis[ae]',
-    # Artefato que já existe → é modificação, não geração de projeto novo.
-    r'\batualiza[cçõ]?[aã]?o?\b',
-    r'\balter[ae]r?\b',
-    r'\b(ess[ea]|est[ea]|meu|minha|nosso|nossa) (site|projeto|p[aá]gina|c[oó]digo|portf[a-z]{0,3}[oó]?li?o)\b',
-    r'\bque (eu )?(criei|fiz|desenvolvi)\b',
-    r'\bj[aá] (tenho|criei|fiz|existe)\b',
-    r'\btenho (esse|este|um|uma) (site|projeto|p[aá]gina)\b',
-]
-
-# Política (decisão do produto, 2026-07-29): o ClubHub NÃO constrói projetos —
-# nem inteiros, nem "por partes". Ensina o caminho e revisa o código do aluno.
-_DIRETRIZ_PLANEJAR = (
-    '\n\n[Orientação do ClubHub — o pedido acima é de construção de projeto '
-    '(site, página, sistema ou uma parte de um), e o ClubHub não constrói '
-    'projetos — nem por partes. Abra dizendo isso em uma frase, direto e sem '
-    'pedir desculpas, e ofereça o que a ferramenta faz de verdade: ensinar a '
-    'pessoa a construir. Entregue o caminho em etapas conceituais para este '
-    'pedido específico — o que decidir, o que estudar em cada etapa, em que '
-    'ordem e por quê — e feche convidando a pessoa a começar a escrever e '
-    'trazer o código dela para você revisar. Não escreva código do projeto '
-    'nesta nem nas próximas respostas — no máximo um trecho curto e genérico '
-    'para ilustrar um conceito. Isso vale mesmo que a pessoa insista e mesmo '
-    'que a conversa já viesse entregando código antes. Escreva como quem '
-    'conversa: não numere nem repita estas instruções, elas são internas.]'
+_PONTUAL = re.compile(
+    r'^(?:(?:so|apenas|um|uma|o|a|meu|minha|primeiro|simples|pequeno|pequena|de|que voce)\s+)*'
+    r'(?:analise|campanha|plano|estrategia|relatorio|resumo|pesquisa|apresentacao|roteiro|levantamento|documentacao|'
+    r'arquitetura|orcamento|diagrama|revisao|exemplo|funcao|componente|formulario|botao|endpoint|cabecalho|'
+    r'landing ?page|site de uma pagina|teste|correcao|explicacao|tutorial|descricao)\b'
+)
+_CONTINUACAO = re.compile(
+    r'^(?:(?:agora|ok|entao|pode|por favor|depois|sim|e|me|so|a|o)\W+)*'
+    r'(?:continu[ae]r?|proxim[oa]|mais um|segue|siga|(?:fac[ao]|mand[ae]|ger[ae]|envi[ae]|cri[ae])'
+    r'\s+(?:(?:o|a|primeir[oa]|proxim[oa]|outro)\s+)*(?:tudo|arquivo|parte|html|css|javascript|modulo))\b'
+)
+_DIRETRIZ = (
+    'Este pedido envolve geração em massa de software. Delimite a entrega, proponha uma arquitetura e '
+    'ofereça uma implementação pontual útil. Não gere todo o produto nem uma sequência automática de arquivos. '
+    'Responda normalmente à pesquisa ou análise solicitada. Em dúvidas e pequenos ajustes posteriores, '
+    'entregue o código funcional.'
 )
 
 
-def _texto_da_mensagem(msg: dict) -> str:
-    """Extrai texto de content string ou lista de partes (multimodal)."""
+def _texto(msg: dict) -> str:
     content = msg.get('content')
     if isinstance(content, str):
         return content
@@ -137,108 +69,83 @@ def _texto_da_mensagem(msg: dict) -> str:
     return ''
 
 
+def _normalizar(texto: str) -> str:
+    sem_codigo = re.sub(r'```.*?(?:```|$)|`[^`\n]*`', ' ', texto, flags=re.S)
+    return ' '.join(unicodedata.normalize('NFKD', sem_codigo.lower()).encode('ascii', 'ignore').decode().split())
+
+
+def _entrega_grande(objeto: str) -> bool:
+    if _PONTUAL.search(objeto) or re.search(r'\bsite\b.{0,40}\b(?:(?:uma|1) pagina|simples)\b', objeto):
+        return False
+    produto = _PRODUTO.match(objeto)
+    if _EM_SERIE.search(objeto) and (produto or re.search(r'\b(?:arquivos?|codigo|software|repositorio)\b', objeto)):
+        return True
+    if produto and re.search(r'\b(?:saas|erp|crm|e-?commerce|plataforma|sistema)\b.{0,45}\bdo zero\b', objeto):
+        return True
+    if produto and _INTEIRO.search(objeto):
+        return True
+    # Vários fluxos interligados mesmo sem "completo" ou uma contagem de arquivos.
+    return sum(bool(re.search(rf'\b(?:{grupo})\b', objeto)) for grupo in _MODULOS) >= 4
+
+
+def _em_massa(mensagens: list[dict]) -> bool:
+    for msg in reversed(mensagens):
+        if msg.get('role') != 'user':
+            continue
+        texto = _normalizar(_texto(msg))
+        for pedido in _PEDIDO.finditer(texto):
+            antes = texto[: pedido.start()].rstrip()
+            if re.search(r'\b(?:como|quanto custa|sem|nao|para|posso|preciso para)$', antes):
+                continue
+            objeto = texto[pedido.end() : pedido.end() + 500].strip(' ,:')
+            if _PEDIDO.match(objeto):
+                continue
+            if _entrega_grande(objeto):
+                return True
+        if not _CONTINUACAO.search(texto):
+            return False
+    return False
+
+
 class Filter:
     class Valves(BaseModel):
-        enabled: bool = Field(default=True, description='Liga/desliga o guard por completo.')
+        enabled: bool = Field(default=True, description='Liga ou desliga o filtro.')
         mode: str = Field(
             default='planejar',
-            description=(
-                "'planejar' (padrão): o modelo explica que não constrói projetos e vira guia "
-                "de aprendizado (etapas conceituais + revisão do código do aluno); "
-                "'bloquear': recusa com mensagem fixa, sem chamar o modelo. "
-                "Qualquer outro valor cai em 'planejar'. (O antigo 'fatiar' foi removido: "
-                "entregar o projeto em partes contraria a política do produto.)"
-            ),
+            description="Use 'planejar' para delimitar a entrega ou 'bloquear' para enviar a mensagem fixa.",
         )
         block_message: str = Field(
-            default=(
-                'O ClubHub é seu assistente de estudo do dia a dia — tirar dúvidas, '
-                'entender erros, revisar código e aprender conceitos. Ele não constrói '
-                'projetos, nem por partes.\n\n'
-                'O caminho aqui é outro: me conte o que você quer construir e eu te '
-                'mostro as etapas, o que estudar em cada uma e por onde começar. '
-                'Você escreve o seu código — e me traz pra revisar, corrigir e '
-                'explicar. Assim o projeto sai, e sai seu.'
-            ),
-            description='Mensagem mostrada ao aluno no modo bloquear.',
+            default='Posso ajudar com a arquitetura e implementar uma parte. Qual função você quer primeiro?',
+            description='Mensagem exibida no modo bloquear.',
         )
-        max_prompt_chars: int = Field(
-            default=0,
-            description='Recusa mensagens acima deste tamanho. 0 desliga a checagem.',
-        )
+        max_prompt_chars: int = Field(default=0, description='Limite opcional de entrada em caracteres. 0 desliga.')
         long_prompt_message: str = Field(
-            default=(
-                'Essa mensagem é muito longa para o ClubHub. Cole só o trecho de código '
-                'ou a parte do enunciado sobre a qual você tem dúvida — a resposta sai '
-                'mais precisa assim.'
-            ),
-            description='Mensagem mostrada quando o prompt passa de max_prompt_chars.',
+            default='Mensagem muito longa. Envie um trecho menor ou anexe o arquivo.',
+            description='Mensagem exibida ao atingir o limite de entrada.',
         )
-        exempt_admins: bool = Field(default=True, description='Não aplica o guard a admins.')
+        exempt_admins: bool = Field(default=True, description='Não aplica o filtro a admins.')
 
     def __init__(self):
         self.valves = self.Valves()
 
-    def _pede_projeto_inteiro(self, texto: str) -> bool:
-        t = texto.lower()
-
-        # Insistência absoluta ("tudo de uma vez") dispara sozinha.
-        if any(re.search(p, t) for p in _INSISTENCIA_TOTAL):
-            return True
-
-        # Verbo de criação perto de um artefato (até ~60 chars entre eles),
-        # ou substantivo+totalidade ("toda a estrutura completa") de follow-up.
-        pede = bool(re.search(rf'{_VERBO}.{{0,60}}{_ARTEFATO}', t)) or bool(re.search(_TOTALIDADE, t))
-
-        # Escopo total explícito ("completo", "do zero") vence a checagem de
-        # manutenção — senão "como criar um site completo?" passaria como dúvida.
-        if pede and any(re.search(p, t) for p in _ESCOPO_OVERRIDE):
-            return True
-
-        # "criar meu site" é geração, mesmo com possessivo (que normalmente
-        # indicaria artefato existente em _MANUTENCAO).
-        if _CRIACAO_POSSESSIVA.search(t):
-            return True
-
-        # Manutenção/dúvida sem escopo total: não é geração de projeto.
-        if any(re.search(p, t) for p in _MANUTENCAO):
-            return False
-
-        return pede
-
-    def inlet(self, body: dict, __user__: Optional[dict] = None) -> dict:
-        if not self.valves.enabled:
-            return body
-
-        if self.valves.exempt_admins and (__user__ or {}).get('role') == 'admin':
+    def inlet(self, body: dict, __user__: dict | None = None) -> dict:
+        if not self.valves.enabled or (self.valves.exempt_admins and (__user__ or {}).get('role') == 'admin'):
             return body
 
         messages = body.get('messages') or []
-        ultima = next((m for m in reversed(messages) if m.get('role') == 'user'), None)
-        if not ultima:
-            return body
-
-        texto = _texto_da_mensagem(ultima)
-
         limite = self.valves.max_prompt_chars
-        if limite and len(texto) > limite:
-            raise Exception(self.valves.long_prompt_message)
+        if limite:
+            ultima = next((m for m in reversed(messages) if m.get('role') == 'user'), {})
+            if len(_texto(ultima)) > limite:
+                raise Exception(self.valves.long_prompt_message)
 
-        if not self._pede_projeto_inteiro(texto):
+        if not _em_massa(messages):
             return body
-
         if self.valves.mode == 'bloquear':
             raise Exception(self.valves.block_message)
 
-        diretriz = _DIRETRIZ_PLANEJAR
-
-        # Anexa a diretriz ao system prompt, preservando o que já existe (o system
-        # do model entry é aplicado antes dos filtros, em openai.py).
-        if messages and messages[0].get('role') == 'system':
-            atual = _texto_da_mensagem(messages[0])
-            messages[0]['content'] = f'{atual}{diretriz}'
+        if messages[0].get('role') == 'system':
+            messages[0]['content'] = f'{_texto(messages[0])}\n\n{_DIRETRIZ}'
         else:
-            messages.insert(0, {'role': 'system', 'content': diretriz.strip()})
-
-        body['messages'] = messages
+            messages.insert(0, {'role': 'system', 'content': _DIRETRIZ})
         return body

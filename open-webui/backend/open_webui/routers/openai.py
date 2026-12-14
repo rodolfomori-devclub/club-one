@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import re
 from typing import Optional
 from urllib.parse import quote, urlparse
@@ -1101,6 +1102,26 @@ def convert_responses_result(response: dict) -> dict:
     }
 
 
+def _apply_chat_params(params: dict, payload: dict) -> dict:
+    # The model cap must not expand a shorter request (e.g. Auto's classifier).
+    limit = payload.get('max_tokens')
+    payload = apply_model_params_to_body_openai(params, payload)
+    if type(limit) is int and limit > 0 and params.get('max_tokens'):
+        payload['max_tokens'] = min(limit, payload['max_tokens'])
+    return payload
+
+
+def _add_proxy_cost(response, cost):
+    if cost and isinstance(response, dict) and isinstance(response.get('usage'), dict):
+        try:
+            amount = float(cost)
+        except ValueError:
+            log.warning('Invalid LiteLLM response cost')
+            return
+        if math.isfinite(amount) and amount >= 0:
+            response['usage'].setdefault('cost', amount)
+
+
 @router.post('/chat/completions')
 async def generate_chat_completion(
     request: Request,
@@ -1143,7 +1164,7 @@ async def generate_chat_completion(
         if params:
             system = params.pop('system', None)
 
-            payload = apply_model_params_to_body_openai(params, payload)
+            payload = _apply_chat_params(params, payload)
             if not bypass_system_prompt:
                 payload = await apply_system_prompt_to_body(system, payload, metadata, user)
 
@@ -1339,6 +1360,7 @@ async def generate_chat_completion(
             if is_responses and isinstance(response, dict):
                 response = convert_responses_result(response)
 
+            _add_proxy_cost(response, r.headers.get('x-litellm-response-cost'))
             return response
     except Exception as e:
         log.exception(e)

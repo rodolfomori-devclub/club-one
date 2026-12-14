@@ -1,53 +1,48 @@
-# LiteLLM proxy — ClubHub (prod). Modelos ATUAIS dos providers; chaves vêm do env
-# (setadas no serviço do Railway). master_key = LITELLM_MASTER_KEY.
+# ClubHub — os IDs públicos e os de reserva correspondem ao catálogo SQL.
+# A troca é feita no chat, antes da primeira resposta, com aviso e controle de acesso.
 model_list:
-  # ── OpenAI ── (curadoria por custo: nanos/minis + Luna como topo do grupo.
-  # additional_drop_params reasoning_effort: a OpenAI rejeita tools +
-  # reasoning_effort juntos no /chat/completions dos 5.x; descartando o param,
-  # o modelo usa o esforço default e ferramentas sempre funcionam.)
-  - model_name: gpt-5-nano
+  - model_name: gpt-6.2-sol
     litellm_params:
-      model: openai/gpt-5-nano
+      model: openai/gpt-6.2-sol
       api_key: os.environ/OPENAI_API_KEY
-      additional_drop_params: ["reasoning_effort"]
-  - model_name: gpt-5.4-nano
+      additional_drop_params: [reasoning_effort, temperature, top_p]
+  - model_name: claude-sonnet-5-5
     litellm_params:
-      model: openai/gpt-5.4-nano
-      api_key: os.environ/OPENAI_API_KEY
-      additional_drop_params: ["reasoning_effort"]
-  - model_name: gpt-5-mini
-    litellm_params:
-      model: openai/gpt-5-mini
-      api_key: os.environ/OPENAI_API_KEY
-      additional_drop_params: ["reasoning_effort"]
-  - model_name: gpt-4o-mini
-    litellm_params:
-      model: openai/gpt-4o-mini
-      api_key: os.environ/OPENAI_API_KEY
-      additional_drop_params: ["reasoning_effort"]
-  - model_name: gpt-4.1-mini
-    litellm_params:
-      model: openai/gpt-4.1-mini
-      api_key: os.environ/OPENAI_API_KEY
-      additional_drop_params: ["reasoning_effort"]
-  - model_name: gpt-5.6-luna
-    litellm_params:
-      model: openai/gpt-5.6-luna
-      api_key: os.environ/OPENAI_API_KEY
-      additional_drop_params: ["reasoning_effort"]
+      model: anthropic/claude-sonnet-5-5
+      api_key: os.environ/ANTHROPIC_API_KEY
+      additional_drop_params: [temperature, top_p, top_k]
+      cache_control_injection_points:
+        - location: message
+          index: -1
+  - model_name: gemini-4-hydrogen
+    litellm_params: { model: gemini/gemini-4-hydrogen, api_key: os.environ/GEMINI_API_KEY }
+  - model_name: grok-4.3
+    litellm_params: { model: xai/grok-4.3, api_key: os.environ/XAI_API_KEY }
+  - model_name: deepseek-flash
+    litellm_params: { model: deepseek/deepseek-flash, api_key: os.environ/DEEPSEEK_API_KEY }
+  - model_name: sonar-pro
+    litellm_params: { model: perplexity/sonar-pro, api_key: os.environ/PERPLEXITY_API_KEY }
 
-  # ── Anthropic ── (só Haiku 4.5, $1/$5 — o mais barato da linha. Sonnet 5
-  #    saiu em 2026-07-28: a $3/$15 custa 3x o Haiku, e nos dados de produção
-  #    o Sonnet 4.5 gastou mais que o Haiku com 2,6x menos respostas.
-  #    Claude 3.x foi aposentado da API; linha Opus custa $5/$25.)
-  #
-  # cache_control_injection_points: prompt caching automático. Breakpoint na
-  # última mensagem de cada request → o prefixo (system + histórico) vira cache
-  # incremental: leitura a 0,1x do preço de entrada, escrita só do sufixo novo
-  # a 1,25x. Motivação (2026-07-29): 14M tokens de entrada num único dia, média
-  # de 173k por resposta, cache_read=0 — o histórico inteiro reenviado a preço
-  # cheio a cada turno. Mínimo cacheável do Haiku 4.5 = 4096 tokens, então
-  # conversas curtas não cacheiam (sem custo extra; a marca é ignorada).
+  # OpenRouter
+  - model_name: llama-4-scout
+    litellm_params: { model: openrouter/meta-llama/llama-4-scout, api_key: os.environ/OPENROUTER_API_KEY }
+  - model_name: mistral-large-4
+    litellm_params: { model: openrouter/mistralai/mistral-large-4-0, api_key: os.environ/OPENROUTER_API_KEY }
+  - model_name: kimi-k2.6
+    litellm_params: { model: openrouter/moonshotai/kimi-k2.6, api_key: os.environ/OPENROUTER_API_KEY }
+  - model_name: qwen-3.8-flash
+    litellm_params: { model: openrouter/qwen/qwen3.8-flash, api_key: os.environ/OPENROUTER_API_KEY }
+  - model_name: glm-5.3-flash
+    litellm_params: { model: openrouter/z-ai/glm-5.3-flash, api_key: os.environ/OPENROUTER_API_KEY }
+  - model_name: muse-spark-1.3
+    litellm_params: { model: openrouter/meta/muse-spark-1.3, api_key: os.environ/OPENROUTER_API_KEY }
+
+  # Reservas, tarefas internas e conversas anteriores
+  - model_name: gpt-6-luna
+    litellm_params:
+      model: openai/gpt-6-luna
+      api_key: os.environ/OPENAI_API_KEY
+      additional_drop_params: [reasoning_effort]
   - model_name: claude-haiku-4-5
     litellm_params:
       model: anthropic/claude-haiku-4-5
@@ -55,33 +50,15 @@ model_list:
       cache_control_injection_points:
         - location: message
           index: -1
-
-  # ── Google Gemini ── (curadoria por custo: só os flash-lite econômicos.
-  # ATENÇÃO: versões fixas do Gemini são aposentadas "para contas novas" a cada
-  # geração (foi o que matou os 2.5 em 2026-07). Se um dia der 404 "no longer
-  # available", trocar aqui pela geração seguinte ou voltar aos aliases -latest.)
   - model_name: gemini-3.5-flash-lite
     litellm_params: { model: gemini/gemini-3.5-flash-lite, api_key: os.environ/GEMINI_API_KEY }
-  - model_name: gemini-3.1-flash-lite
-    litellm_params: { model: gemini/gemini-3.1-flash-lite, api_key: os.environ/GEMINI_API_KEY }
-
-  # ── DeepSeek — DESATIVADO temporariamente: conta sem créditos ('Insufficient
-  #    Balance', 2026-07-27). Reative descomentando quando houver saldo. ──
-  # - model_name: deepseek-chat
-  #   litellm_params: { model: deepseek/deepseek-chat, api_key: os.environ/DEEPSEEK_API_KEY }
-  # - model_name: deepseek-reasoner
-  #   litellm_params: { model: deepseek/deepseek-reasoner, api_key: os.environ/DEEPSEEK_API_KEY }
-
-  # ── Perplexity (busca web) ──
-  - model_name: sonar-pro
-    litellm_params: { model: perplexity/sonar-pro, api_key: os.environ/PERPLEXITY_API_KEY }
-
-  # ── xAI (Grok) ──
-  - model_name: grok-4-latest
-    litellm_params: { model: xai/grok-4-latest, api_key: os.environ/XAI_API_KEY }
+  - model_name: sonar
+    litellm_params: { model: perplexity/sonar, api_key: os.environ/PERPLEXITY_API_KEY }
 
 litellm_settings:
   drop_params: true
+  include_cost_in_streaming_usage: true
+  route_all_chat_openai_to_responses: true
 
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY

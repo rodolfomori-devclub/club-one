@@ -5,6 +5,7 @@ import random
 import sys
 import time
 import uuid
+from functools import partial
 from typing import Any, Optional
 
 from aiocache import cached
@@ -29,11 +30,13 @@ from open_webui.socket.main import (
     get_event_emitter,
     sio,
 )
+from open_webui.utils.clubhub_auto import AUTO_MODES, complete_auto
+from open_webui.utils.clubhub_fallback import complete_with_fallback
 from open_webui.utils.filter import (
     get_sorted_filter_ids,
     process_filter_functions,
 )
-from open_webui.utils.models import check_model_access, get_all_models
+from open_webui.utils.models import check_model_access, get_all_models, get_filtered_models
 from open_webui.utils.payload import convert_payload_openai_to_ollama
 from open_webui.utils.response import (
     convert_response_ollama_to_openai,
@@ -147,6 +150,15 @@ async def generate_direct_chat_completion(
             raise Exception(res['error'])
 
         return res
+
+
+async def _complete_openai_chat(request, form_data, user, models):
+    complete = partial(generate_openai_chat_completion, request=request, user=user)
+    if form_data['model'] in AUTO_MODES:
+        available = await get_filtered_models(list(request.app.state.MODELS.values()), user)
+        allowed = {entry['id']: entry for entry in available}
+        return await complete_auto(form_data, allowed, complete, get_event_emitter)
+    return await complete_with_fallback(form_data, models, complete, get_event_emitter)
 
 
 async def generate_chat_completion(
@@ -298,11 +310,7 @@ async def generate_chat_completion(
             else:
                 return convert_response_ollama_to_openai(response)
         else:
-            return await generate_openai_chat_completion(
-                request=request,
-                form_data=form_data,
-                user=user,
-            )
+            return await _complete_openai_chat(request, form_data, user, models)
 
 
 chat_completion = generate_chat_completion
